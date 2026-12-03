@@ -407,7 +407,63 @@ async function resendApprovalEmail(req, res) {
   }
 }
 
-const POST_ACTIONS = { approve, reject, 'resend-photos': resendPhotos, 'delete-application': deleteApplication, 'delete-photo': deletePhoto, 'check-onboarding-status': checkOnboardingStatus, 'check-password-status': checkOnboardingStatus, 'resend-welcome-email': resendWelcomeEmail, 'resend-approval-email': resendApprovalEmail };
+// Triggers the platform's standard "forgot password" email on a user's behalf.
+// The backend's public /auth/initiate-password-reset endpoint already does the
+// work (token + email to APP_URL/password-reset); we only call it server-side,
+// behind the admin gate, for applicants who should have a platform account.
+async function sendPasswordReset(req, res, admin) {
+  const { applicationId } = req.body;
+  if (!applicationId) return res.status(400).json({ error: 'Missing applicationId' });
+
+  const supabase = getSupabase();
+  const { data: application, error: fetchError } = await supabase
+    .from('applications').select('email, application_status').eq('id', applicationId).single();
+  if (fetchError || !application) return res.status(404).json({ error: 'Application not found' });
+  if (!application.email) return res.status(400).json({ error: 'Application has no email address' });
+  if (!ONBOARDING_STATUSES.includes(application.application_status)) {
+    return res.status(400).json({ error: 'Password resets are only available for approved applicants with a platform account' });
+  }
+
+  const BACKEND_URL = process.env.BACKEND_URL;
+  if (!BACKEND_URL) return res.status(500).json({ error: 'Backend not configured' });
+
+  // The backend stores emails lower-cased; applicants may have typed mixed case.
+  const email = application.email.trim().toLowerCase();
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
+  try {
+    const backendRes = await fetch(`${BACKEND_URL}/api/v1/auth/initiate-password-reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+      signal: controller.signal,
+    });
+
+    if (backendRes.ok) {
+      console.log(`Password reset email triggered by ${admin?.email || 'unknown admin'} for ${email}`);
+      return res.status(200).json({ success: true, status: 'sent', message: 'Password reset email sent.' });
+    }
+
+    const err = await backendRes.json().catch(() => ({}));
+    if (backendRes.status === 404) {
+      return res.status(200).json({ success: false, status: 'notFound', message: 'No platform account found for this email address.' });
+    }
+    if (backendRes.status === 400) {
+      return res.status(200).json({ success: false, status: 'disabled', message: err.message || err.error || 'This account is disabled.' });
+    }
+    console.error('send-password-reset backend error:', backendRes.status, err);
+    return res.status(502).json({ error: 'Backend request failed' });
+  } catch (err) {
+    if (err?.name === 'AbortError') return res.status(502).json({ error: 'Backend timed out' });
+    console.error('send-password-reset fetch error:', err);
+    return res.status(502).json({ error: 'Could not reach backend' });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const POST_ACTIONS = { 'send-password-reset': sendPasswordReset, approve, reject, 'resend-photos': resendPhotos, 'delete-application': deleteApplication, 'delete-photo': deletePhoto, 'check-onboarding-status': checkOnboardingStatus, 'check-password-status': checkOnboardingStatus, 'resend-welcome-email': resendWelcomeEmail, 'resend-approval-email': resendApprovalEmail };
 const GET_ACTIONS  = { 'calculator-leads': calculatorLeads };
 
 export default async function handler(req, res) {
@@ -438,7 +494,7 @@ export default async function handler(req, res) {
   if (!fn) return res.status(405).json({ error: 'Method not allowed or unknown action' });
 
   try {
-    return await fn(req, res);
+    return await fn(req, res, user);
   } catch (error) {
     console.error(`Admin [${action}] error:`, error);
     return res.status(500).json({ error: 'Internal server error' });
