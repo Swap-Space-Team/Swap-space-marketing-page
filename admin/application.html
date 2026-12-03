@@ -117,6 +117,11 @@
 
       // Actions based on status
       let actionsHtml = '';
+      // Shown for every status where the applicant should have a platform account.
+      const resetBtn = `
+          <button class="btn btn-secondary" id="sendResetBtn" onclick="sendPasswordReset('${app.id}')" style="margin-left: 12px;">
+            Send Password Reset
+          </button>`;
       if (app.application_status === 'Application Received' ||
           app.application_status === 'Photos Received' ||
           app.application_status === 'Photos Requested') {
@@ -134,17 +139,17 @@
           <button class="btn btn-secondary" id="resendApprovalBtn" onclick="resendApprovalEmail('${app.id}')" style="margin-left: 12px;">
             Resend Approval Email
           </button>
-        `;
+        ` + resetBtn;
       } else if (app.application_status === 'Rejected') {
         actionsHtml = `<span style="color: #991B1B; font-weight: 500;">✕ This application has been rejected.</span>`;
       } else if (app.application_status === 'Registered') {
-        actionsHtml = `<span style="color: #3730A3; font-weight: 500;">👤 Logged in to the platform — hasn't started a listing yet.</span>`;
+        actionsHtml = `<span style="color: #3730A3; font-weight: 500;">👤 Logged in to the platform — hasn't started a listing yet.</span>` + resetBtn;
       } else if (app.application_status === 'Listing Started') {
         const n = app.listing_count || 0;
-        actionsHtml = `<span style="color: #9A3412; font-weight: 500;">🏗️ Started a property listing${n ? ` (${n} in progress)` : ''} — not yet completed.</span>`;
+        actionsHtml = `<span style="color: #9A3412; font-weight: 500;">🏗️ Started a property listing${n ? ` (${n} in progress)` : ''} — not yet completed.</span>` + resetBtn;
       } else if (app.application_status === 'Listing Completed') {
         const n = app.listing_count || 0;
-        actionsHtml = `<span style="color: #166534; font-weight: 500;">✅ Property listing completed${n ? ` (${n} live)` : ''}.</span>`;
+        actionsHtml = `<span style="color: #166534; font-weight: 500;">✅ Property listing completed${n ? ` (${n} live)` : ''}.</span>` + resetBtn;
       }
 
       // Photos section
@@ -435,7 +440,43 @@
       }
     }
 
-    async function resendPhotos(id) {
+    async function sendPasswordReset(id) {
+      if (!await showConfirm({
+        title: 'Send Password Reset',
+        message: 'Email this user a link to reset their password? Their current password keeps working until they set a new one.',
+        confirmText: 'Send',
+        variant: 'warning',
+      })) return;
+
+      const btn = document.getElementById('sendResetBtn');
+      btn.disabled = true;
+      btn.textContent = 'Sending…';
+
+      try {
+        const response = await adminFetch('/api/admin?action=send-password-reset', {
+          method: 'POST',
+          body: JSON.stringify({ applicationId: id }),
+        });
+        if (!response) return;
+
+        const result = await response.json();
+
+        if (result.status === 'sent') {
+          await showAlert({ title: 'Email Sent', message: 'Password reset email sent.', variant: 'info' });
+        } else if (result.status === 'notFound' || result.status === 'disabled') {
+          await showAlert({ title: 'Not Sent', message: result.message, variant: 'warning' });
+        } else {
+          await showAlert({ title: 'Error', message: result.message || result.error || 'Failed to send password reset email.', variant: 'danger' });
+        }
+      } catch (err) {
+        await showAlert({ title: 'Error', message: err.message, variant: 'danger' });
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Send Password Reset';
+      }
+    }
+
+        async function resendPhotos(id) {
       const btn = document.getElementById('resendBtn');
       btn.disabled = true;
       btn.textContent = 'Sending...';
